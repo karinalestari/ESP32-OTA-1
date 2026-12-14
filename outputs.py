@@ -6,7 +6,7 @@ import ujson
 import urequests
 
 # --- KONFIGURASI OTA GITHUB ---
-VERSION = "1.0"
+VERSION = "3.0"
 GITHUB_RAW_URL = "https://raw.githubusercontent.com/karinalestari/ESP32-OTA-1/main/outputs.py"
 NAMA_FILE_LOKAL = "main.py"  # Sesuaikan jika file di ESP32 disimpan dengan nama lain
 
