@@ -1,8 +1,14 @@
-from machine import Pin, ADC, time_pulse_us
+from machine import Pin, ADC, time_pulse_us, reset
 from time import sleep, sleep_ms, sleep_us, ticks_ms, ticks_diff
 from umqtt.simple import MQTTClient
 import network
 import ujson
+import urequests
+
+# --- KONFIGURASI OTA GITHUB ---
+VERSION = "1.0"
+GITHUB_RAW_URL = "https://raw.githubusercontent.com/karinalestari/ESP32-OTA-1/main/outputs.py"
+NAMA_FILE_LOKAL = "main.py"  # Sesuaikan jika file di ESP32 disimpan dengan nama lain
 
 # --- KONFIGURASI JARINGAN & MQTT ---
 SSID = "karina"
@@ -35,6 +41,7 @@ NILAI_BASAH = 1500
 
 wifi = network.WLAN(network.STA_IF)
 client = None
+ota_checked = False
 
 pump_auto = False
 pump_manual = False
@@ -46,6 +53,37 @@ MANUAL_DURATION = 10000  # 10 detik
 last_telemetry = ticks_ms()
 last_led = ticks_ms()
 led_state = False
+
+
+def cek_ota_github():
+    print("Memeriksa update OTA dari GitHub...")
+    try:
+        res = urequests.get(GITHUB_RAW_URL)
+        if res.status_code == 200:
+            kode_baru = res.text
+            res.close()
+
+            try:
+                with open(NAMA_FILE_LOKAL, "r") as f:
+                    kode_lama = f.read()
+            except OSError:
+                kode_lama = ""
+
+            # Pastikan kode dari GitHub valid dan berbeda dari kode sekarang
+            if kode_baru != kode_lama and "VERSION =" in kode_baru:
+                print("Update ditemukan! Mengunduh versi terbaru...")
+                with open(NAMA_FILE_LOKAL, "w") as f:
+                    f.write(kode_baru)
+                print("Update berhasil! Restart ESP32 dalam 2 detik...")
+                sleep(2)
+                reset()
+            else:
+                print("Kode sudah versi terbaru (v" + VERSION + ")")
+        else:
+            print("Gagal cek GitHub, HTTP Status:", res.status_code)
+            res.close()
+    except Exception as e:
+        print("Error OTA:", e)
 
 
 def koneksi_wifi():
@@ -162,32 +200,37 @@ def led_kirim():
 
 
 # --- MULAI SISTEM ---
-print("SISTEM PENYIRAMAN TANAMAN")
+print("SISTEM PENYIRAMAN TANAMAN - VERSI", VERSION)
 print("Buzzer digunakan sebagai simulasi pompa")
 
 while True:
     try:
-        # 1. Pastikan WiFi & MQTT terhubung
+        # 1. Pastikan WiFi terhubung & Cek OTA sekali saat baru nyala
         if not wifi.isconnected():
             client = None
             if not koneksi_wifi():
                 sleep(3)
                 continue
 
+        if not ota_checked:
+            cek_ota_github()
+            ota_checked = True
+
+        # 2. Pastikan MQTT terhubung
         if client is None:
             koneksi_mqtt()
 
-        # 2. Cek pesan masuk dari MQTT
+        # 3. Cek pesan masuk dari MQTT
         client.check_msg()
 
         sekarang = ticks_ms()
 
-        # 3. Baca Sensor
+        # 4. Baca Sensor
         nilai_soil, kelembapan = baca_soil()
         jarak = baca_jarak()
         tinggi = hitung_tinggi(jarak)
 
-        # 4. Logika Kontrol Otomatis
+        # 5. Logika Kontrol Otomatis
         if tinggi is not None:
             error_ultrasonic_count = 0
             batas_on, batas_off, fase = tentukan_threshold(tinggi)
@@ -197,17 +240,16 @@ while True:
             batas_on = None
             batas_off = None
             fase = "ERROR"
-            # Matikan pompa otomatis hanya jika sensor gagal 5x berturut-turut
             if error_ultrasonic_count >= 5:
                 pump_auto = False
 
-        # 5. Logika Timer Mode Manual
+        # 6. Logika Timer Mode Manual
         if pump_manual:
             if ticks_diff(sekarang, manual_start) >= MANUAL_DURATION:
                 pump_manual = False
                 print("Waktu manual selesai, kembali ke otomatis")
 
-        # 6. Tentukan Status Akhir Pompa & Buzzer
+        # 7. Tentukan Status Akhir Pompa & Buzzer
         if pump_manual:
             pump_status = True
             mode = "MANUAL"
@@ -217,7 +259,7 @@ while True:
 
         buzzer.value(1 if pump_status else 0)
 
-        # 7. Indikator LED
+        # 8. Indikator LED
         if pump_manual:
             led.value(1)
         else:
@@ -226,9 +268,10 @@ while True:
                 led.value(1 if led_state else 0)
                 last_led = sekarang
 
-        # 8. Kirim Data Telemetry Setiap 3 Detik
+        # 9. Kirim Data Telemetry Setiap 3 Detik
         if ticks_diff(sekarang, last_telemetry) >= 3000:
             data = {
+                "version": VERSION,
                 "device_id": "ESP32-TANAMAN-01",
                 "nim": NIM,
                 "soil_raw": nilai_soil,
@@ -248,7 +291,7 @@ while True:
             client.publish(TOPIC_TELEMETRY, pesan)
 
             print("====================")
-            print("KELEMBAPAN:", kelembapan, "% | RAW:", nilai_soil)
+            print("VERSI:", VERSION, "| KELEMBAPAN:", kelembapan, "% | RAW:", nilai_soil)
             print("TINGGI:", tinggi, "cm | FASE:", fase)
             print("POMPA:", pump_status, "| MODE:", mode)
             print("MQTT:", pesan)
